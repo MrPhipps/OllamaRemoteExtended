@@ -95,13 +95,17 @@ struct AddModelView: View {
             return
         }
         state = .checking
+        let checkedInput = input
         Task {
+            let result: CheckState
             do {
-                let assessment = try await ModelInspector.inspect(reference)
-                state = .checked(assessment)
+                result = .checked(try await ModelInspector.inspect(reference))
             } catch {
-                state = .failed(error.message)
+                result = .failed(error.message)
             }
+            // Drop the answer if the link changed while the check ran.
+            guard input == checkedInput else { return }
+            state = result
         }
     }
 

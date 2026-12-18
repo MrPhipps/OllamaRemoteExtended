@@ -63,6 +63,13 @@ On-device models run entirely on your iPhone or iPad with [MLX](https://github.c
 
 Standard 4-bit models from mlx-community (Qwen3, Gemma 3, SmolLM2, Ministral) are also available.
 
+### Add a Model from a Link
+Settings → On-Device → **Add a Model from a Link** takes:
+- a Hugging Face repository, as `owner/name` or a `huggingface.co` link (a `/tree/<branch>` link picks that branch), or
+- an `https://` folder that serves `config.json`, the tokenizer files and `.safetensors` weights.
+
+Before anything downloads, the app checks the model: it must be in MLX safetensors format, use an architecture MLX supports, and fit your device's memory. GGUF files (the format Ollama uses) can't run on device; run those on a Mac with Local Ollama. Gated models such as Llama or Gemma need a Hugging Face read token, which is stored in the Keychain and sent only to Hugging Face.
+
 > Upgrading to 2.1: on-device models downloaded with earlier versions need to be downloaded once more.
 
 ## Screenshots

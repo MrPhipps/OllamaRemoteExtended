@@ -147,7 +147,15 @@ public struct LocalModelsView: View {
     }
 
     private var totalSize: String {
+        // A built-in and a user entry can share one Hub repository; count its files once.
+        var seenDirectories = Set<URL>()
         let totalBytes = modelManager.allModels
+            .filter { model in
+                guard modelManager.isModelDownloaded(model),
+                      let directory = LocalModelManager.filesDirectory(of: model)
+                else { return false }
+                return seenDirectories.insert(directory).inserted
+            }
             .compactMap { modelManager.diskUsage(of: $0) }
             .reduce(0, +)
         return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
