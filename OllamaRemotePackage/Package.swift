@@ -12,6 +12,10 @@ let package = Package(
             name: "OllamaRemoteFeature",
             targets: ["OllamaRemoteFeature"]
         ),
+        .library(
+            name: "OnDeviceModelSource",
+            targets: ["OnDeviceModelSource"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/LiYanan2004/MarkdownView.git", from: "3.0.0"),
@@ -24,9 +28,21 @@ let package = Package(
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
+
+        // Foundation-only rules for adding on-device models: parsing links, reading
+        // repository metadata, deciding if a model fits. No SwiftUI or MLX, so it
+        // builds, tests and generates DocC on Linux as well as on Apple platforms.
+        .target(
+            name: "OnDeviceModelSource"
+        ),
+        .testTarget(
+            name: "OnDeviceModelSourceTests",
+            dependencies: ["OnDeviceModelSource"]
+        ),
         .target(
             name: "OllamaRemoteFeature",
             dependencies: [
+                "OnDeviceModelSource",
                 .product(name: "MarkdownView", package: "MarkdownView"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
