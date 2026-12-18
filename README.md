@@ -3,7 +3,7 @@
 A modern iOS/iPadOS client for interacting with Large Language Models (LLMs) across multiple providers.
 
 **Version:** 2.1
-**Platform:** iOS 18+ / iPadOS 18+
+**Platform:** iOS 27+ / iPadOS 27+
 **License:** GPL-3.0
 **Developer:** [Richard Young](https://deepneuro.ai/richard)
 **Release Notes:** See `RELEASE_NOTES.md`
@@ -81,8 +81,8 @@ Standard 4-bit models from mlx-community (Qwen3, Gemma 3, SmolLM2, Ministral) ar
 ## Installation
 
 ### Requirements
-- iOS 18.0+ / iPadOS 18.0+
-- Xcode 16.0+
+- iOS 27.0+ / iPadOS 27.0+
+- Xcode 27.0+ (iOS 27 SDK, needed for Foundation Models and MLXFoundationModels)
 - Swift 6.0+
 
 ### Build from Source

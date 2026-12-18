@@ -139,7 +139,7 @@ public final class LocalModelManager {
     }
 
     /// Where the model's files are: the Hub cache, or the user model folder.
-    static func filesDirectory(of model: LocalModel) -> URL? {
+    nonisolated static func filesDirectory(of model: LocalModel) -> URL? {
         if model.directBaseURL != nil {
             return UserModelStore.directory(forModelId: model.id)
         }

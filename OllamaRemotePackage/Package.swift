@@ -5,7 +5,9 @@ import PackageDescription
 
 let package = Package(
     name: "OllamaRemoteFeature",
-    platforms: [.iOS(.v26)],
+    // iOS 27: on-device chat uses Foundation Models' LanguageModelSession through
+    // mlx-swift-lm's MLXFoundationModels bridge (needs the iOS 27 SDK / Xcode 27).
+    platforms: [.iOS("27.0")],
     products: [
         // Products define the executables and libraries a package produces, making them visible to other packages.
         .library(
@@ -46,6 +48,7 @@ let package = Package(
                 .product(name: "MarkdownView", package: "MarkdownView"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "MLXFoundationModels", package: "mlx-swift-lm"),
                 .product(name: "HuggingFace", package: "swift-huggingface"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
             ]
