@@ -33,14 +33,14 @@ let package = Package(
 SWIFT
 
 cd "$WORK"
-echo "== Tests"
-swift test
+echo "== Tests (warnings are errors)"
+swift test -Xswiftc -warnings-as-errors
 
 echo "== DocC"
 SYMBOLS="$WORK/.build/symbol-graphs"
 rm -rf "$SYMBOLS" "$OUT"
 mkdir -p "$SYMBOLS" "$(dirname "$OUT")"
-swift build --target OnDeviceModelSource \
+swift build --target OnDeviceModelSource -Xswiftc -warnings-as-errors \
     -Xswiftc -emit-symbol-graph -Xswiftc -emit-symbol-graph-dir -Xswiftc "$SYMBOLS"
 
 if command -v xcrun >/dev/null 2>&1; then

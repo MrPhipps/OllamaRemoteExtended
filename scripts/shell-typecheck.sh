@@ -33,6 +33,8 @@ SWIFT
 
 cat > "$H/Sources/os/Logger.swift" <<'SWIFT'
 // Stand-in for Apple's os.Logger so shell files type-check on Linux.
+// The compiler looks this up in any module named "os"; defining it keeps the build warning-free.
+public let osLogStringSectionName = "__TEXT,__oslogstring,cstring_literals"
 public struct Logger: Sendable {
     public init(subsystem: String, category: String) {}
     public func info(_ message: LogMessage) {}
@@ -81,6 +83,7 @@ extension URL { static var applicationSupportDirectory: URL { URL(fileURLWithPat
 SWIFT
 
 cd "$H"
-swift build 2>&1 | tee "$H/build.log" | grep -E "error:|warning:" || true
+# Warnings are errors: the build fails on any warning.
+swift build -Xswiftc -warnings-as-errors 2>&1 | tee "$H/build.log" | grep -E "error:|warning:" || true
 tail -1 "$H/build.log"
 grep -q "Build complete" "$H/build.log"
