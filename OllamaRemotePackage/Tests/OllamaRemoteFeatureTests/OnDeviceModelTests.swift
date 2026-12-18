@@ -43,6 +43,44 @@ struct OnDeviceTranscriptTests {
     }
 }
 
+// MARK: - History budget
+
+@Suite("On-device history budget")
+struct OnDeviceHistoryBudgetTests {
+
+    private func message(_ role: String, _ content: String) -> ChatRequest.ChatMessage {
+        ChatRequest.ChatMessage(role: role, content: content)
+    }
+
+    @Test("Everything is kept when it fits")
+    func keepsAll() {
+        let history = [message("user", "Hi"), message("assistant", "Hello")]
+        let kept = OnDeviceProvider.trimmedHistory(history, prompt: "Next", systemPrompt: nil, budgetTokens: 100)
+        #expect(kept.map(\.content) == ["Hi", "Hello"])
+    }
+
+    @Test("Oldest turns go first, and history never starts with the assistant")
+    func dropsOldest() {
+        let history = [
+            message("user", String(repeating: "a", count: 40)),
+            message("assistant", String(repeating: "b", count: 40)),
+            message("user", String(repeating: "c", count: 40)),
+            message("assistant", String(repeating: "d", count: 40)),
+        ]
+        // 25 tokens × 4 characters = 100 characters; the prompt takes 4.
+        let kept = OnDeviceProvider.trimmedHistory(history, prompt: "Next", systemPrompt: nil, budgetTokens: 25)
+        #expect(kept.map(\.role) == ["user", "assistant"])
+        #expect(kept.first?.content.first == "c")
+    }
+
+    @Test("No budget keeps no history")
+    func noBudget() {
+        let kept = OnDeviceProvider.trimmedHistory(
+            [message("user", "Hi")], prompt: "Next", systemPrompt: "Be brief.", budgetTokens: -10)
+        #expect(kept.isEmpty)
+    }
+}
+
 // MARK: - Reasoning filter
 
 @Suite("Think tag filter")

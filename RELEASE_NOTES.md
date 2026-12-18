@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased
+
+### App Store "What's New" (Suggested)
+New
+- Add your own on-device model: paste a Hugging Face link or an https:// folder in Settings → On-Device. The app checks that the model can run on your device before it downloads.
+- Gated Hugging Face models work with your own access token, kept in the Keychain.
+
+Changed
+- Requires iOS 27. On-device chats now run through Apple's Foundation Models framework.
+
 ## 2.1
 
 ### App Store "What's New" (Suggested)

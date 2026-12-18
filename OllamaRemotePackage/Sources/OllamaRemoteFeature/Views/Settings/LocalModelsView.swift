@@ -5,11 +5,30 @@ public struct LocalModelsView: View {
     @State private var showDeleteConfirmation = false
     @State private var modelToDelete: LocalModel?
     @State private var errorMessage: String?
+    @State private var showAddModel = false
 
     public init() {}
 
     public var body: some View {
         List {
+            Section {
+                Button {
+                    showAddModel = true
+                } label: {
+                    Label("Add a Model from a Link", systemImage: "link.badge.plus")
+                }
+                .accessibilityIdentifier("addModelButton")
+                .accessibilityHint("Add an MLX model from Hugging Face or an HTTPS folder")
+
+                if !modelManager.userModels.isEmpty {
+                    modelRows(modelManager.userModels)
+                }
+            } header: {
+                Label("Your Models", systemImage: "person.crop.circle")
+            } footer: {
+                Text("Paste a Hugging Face repository (for example mlx-community/Qwen3-1.7B-4bit) or an HTTPS folder of MLX files. The app checks the model fits this device before downloading.")
+            }
+
             Section {
                 modelRows(LocalModel.bonsaiModels)
             } header: {
@@ -25,6 +44,8 @@ public struct LocalModelsView: View {
             } footer: {
                 Text("Optimized for Apple Silicon. Models are downloaded from Hugging Face and run locally using MLX.")
             }
+
+            HuggingFaceTokenSection()
 
             if !modelManager.downloadedModels.isEmpty {
                 Section("Storage") {
@@ -58,6 +79,11 @@ public struct LocalModelsView: View {
             }
         }
         .navigationTitle("Local Models")
+        .sheet(isPresented: $showAddModel) {
+            AddModelView { model in
+                Task { await downloadModel(model) }
+            }
+        }
         .alert("Delete Model", isPresented: $showDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
@@ -67,7 +93,9 @@ public struct LocalModelsView: View {
             }
         } message: {
             if let model = modelToDelete {
-                Text("Delete \(model.displayName)? This will free up storage space.")
+                Text(model.isUserAdded
+                    ? "Delete \(model.displayName)? Its files and its entry in Your Models are removed."
+                    : "Delete \(model.displayName)? This will free up storage space.")
             }
         }
         .alert("Local Models", isPresented: .constant(errorMessage != nil)) {
@@ -119,7 +147,15 @@ public struct LocalModelsView: View {
     }
 
     private var totalSize: String {
-        let totalBytes = LocalModel.availableModels
+        // A built-in and a user entry can share one Hub repository; count its files once.
+        var seenDirectories = Set<URL>()
+        let totalBytes = modelManager.allModels
+            .filter { model in
+                guard modelManager.isModelDownloaded(model),
+                      let directory = LocalModelManager.filesDirectory(of: model)
+                else { return false }
+                return seenDirectories.insert(directory).inserted
+            }
             .compactMap { modelManager.diskUsage(of: $0) }
             .reduce(0, +)
         return ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
@@ -237,6 +273,15 @@ struct ModelRowView: View {
                 }
             }
         } else {
+            if model.isUserAdded {
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(model.displayName)")
+            }
             Button {
                 Task {
                     await onDownload()
