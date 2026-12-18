@@ -1,4 +1,5 @@
 import Foundation
+import OnDeviceModelSource
 
 public enum ModelFormat: String, Codable, Sendable {
     case gguf       // For llama.cpp (Metal GPU)
@@ -26,6 +27,10 @@ public struct LocalModel: Identifiable, Codable, Equatable, Sendable {
     public let minimumDeviceMemoryGB: Int
     /// One short line describing what the model is good for.
     public let summary: String?
+    /// Hugging Face branch, tag or commit; `nil` means `main`.
+    public let revision: String?
+    /// For a model added from a plain HTTPS folder: that folder.
+    public let directBaseURL: URL?
 
     public init(
         id: String,
@@ -41,7 +46,9 @@ public struct LocalModel: Identifiable, Codable, Equatable, Sendable {
         quantization: String,
         contextLength: Int,
         minimumDeviceMemoryGB: Int,
-        summary: String? = nil
+        summary: String? = nil,
+        revision: String? = nil,
+        directBaseURL: URL? = nil
     ) {
         self.id = id
         self.name = name
@@ -57,12 +64,20 @@ public struct LocalModel: Identifiable, Codable, Equatable, Sendable {
         self.contextLength = contextLength
         self.minimumDeviceMemoryGB = minimumDeviceMemoryGB
         self.summary = summary
+        self.revision = revision
+        self.directBaseURL = directBaseURL
     }
+
+    /// Whether the user added this model from a link (not the built-in catalog).
+    public var isUserAdded: Bool { id.hasPrefix("user-") }
 
     /// URL to the model's HuggingFace page
     public var huggingFaceURL: URL? {
         guard let huggingFaceId else { return nil }
-        return URL(string: "https://huggingface.co/\(huggingFaceId)")
+        guard let revision, revision != ModelReference.defaultRevision else {
+            return URL(string: "https://huggingface.co/\(huggingFaceId)")
+        }
+        return URL(string: "https://huggingface.co/\(huggingFaceId)/tree/\(revision)")
     }
 
     /// Approximate download size for display, e.g. "~1.3 GB".
@@ -85,6 +100,43 @@ public struct LocalModel: Identifiable, Codable, Equatable, Sendable {
 }
 
 extension LocalModel {
+    /// The on-device model for a link the user added in Settings.
+    // FCIS: a sum type (built-in vs user, HF vs direct) would replace the optional
+    // huggingFaceId / directBaseURL pair; kept as fields to match LocalModel today.
+    public init(userRecord record: UserModelRecord) {
+        let huggingFaceId: String?
+        let revision: String?
+        let directBaseURL: URL?
+        switch record.reference {
+        case .huggingFace(let repo, let rev):
+            huggingFaceId = repo.rawValue
+            revision = rev
+            directBaseURL = nil
+        case .directURL(let url):
+            huggingFaceId = nil
+            revision = nil
+            directBaseURL = url
+        }
+        let summarySource = record.modelType.map { "\($0) · from \(record.reference.sourceName)" }
+        self.init(
+            id: record.id,
+            name: record.displayName,
+            displayName: record.displayName,
+            parameters: record.parameterLabel ?? "?",
+            format: .mlx,
+            downloadURL: record.reference.webURL,
+            filename: record.displayName,
+            huggingFaceId: huggingFaceId,
+            downloadBytes: record.downloadBytes,
+            quantization: record.quantizationBits.map { "\($0)-bit" } ?? "Full precision",
+            contextLength: record.contextLength ?? 4_096,
+            minimumDeviceMemoryGB: record.minimumDeviceMemoryGB,
+            summary: summarySource ?? "Added from \(record.reference.sourceName)",
+            revision: revision,
+            directBaseURL: directBaseURL
+        )
+    }
+
     /// Builds an MLX catalog entry from its Hugging Face repository id.
     static func mlx(
         id: String,

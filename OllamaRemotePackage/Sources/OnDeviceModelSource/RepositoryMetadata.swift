@@ -37,9 +37,19 @@ public struct HuggingFaceModelInfo: Decodable, Sendable, Equatable {
     public let pipelineTag: String?
     public let tags: [String]
     public let files: [RepositoryFile]
+    /// The Hub copies `tokenizer_config.json` into the API response; this is
+    /// whether it has a `chat_template`.
+    public let tokenizerHasChatTemplate: Bool
+
+    /// Whether the repository ships a chat template, in the tokenizer config or
+    /// as its own file.
+    public var hasChatTemplate: Bool {
+        tokenizerHasChatTemplate
+            || files.contains { ["chat_template.jinja", "chat_template.json"].contains($0.path) }
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sha, gated, tags, siblings
+        case id, sha, gated, tags, siblings, config
         case isPrivate = "private"
         case isDisabled = "disabled"
         case libraryName = "library_name"
@@ -49,6 +59,19 @@ public struct HuggingFaceModelInfo: Decodable, Sendable, Equatable {
     private struct Sibling: Decodable {
         let rfilename: String
         let size: Int64?
+    }
+
+    private struct APIConfig: Decodable {
+        struct TokenizerConfig: Decodable {
+            let chatTemplate: ChatTemplate?
+            enum CodingKeys: String, CodingKey { case chatTemplate = "chat_template" }
+        }
+        /// A template is a string, or a list of named templates; only presence matters.
+        struct ChatTemplate: Decodable {
+            init(from decoder: any Decoder) throws {}
+        }
+        let tokenizerConfig: TokenizerConfig?
+        enum CodingKeys: String, CodingKey { case tokenizerConfig = "tokenizer_config" }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -62,6 +85,8 @@ public struct HuggingFaceModelInfo: Decodable, Sendable, Equatable {
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         let siblings = try container.decodeIfPresent([Sibling].self, forKey: .siblings) ?? []
         files = siblings.map { RepositoryFile(path: $0.rfilename, size: $0.size) }
+        let config = try? container.decodeIfPresent(APIConfig.self, forKey: .config)
+        tokenizerHasChatTemplate = config?.tokenizerConfig?.chatTemplate != nil
 
         // The Hub sends `false` for open repositories and "auto" / "manual" otherwise.
         if let flag = try? container.decode(Bool.self, forKey: .gated) {
@@ -122,6 +147,18 @@ public struct ModelConfigSummary: Sendable, Equatable {
 
     private static func bits(in value: Any?) -> Int? {
         (value as? [String: Any])?["bits"] as? Int
+    }
+}
+
+/// Facts read from a `tokenizer_config.json`.
+public enum TokenizerConfigFacts {
+    /// Whether the file defines a `chat_template` (a string or a list of named templates).
+    public static func hasChatTemplate(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data),
+              let root = object as? [String: Any],
+              let template = root["chat_template"]
+        else { return false }
+        return !(template is NSNull)
     }
 }
 

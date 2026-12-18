@@ -37,11 +37,11 @@ public actor OnDeviceProvider: LLMProvider {
     }
 
     public func fetchModels() async throws -> [LLMModel] {
-        let downloadedIds = await MainActor.run {
-            LocalModelManager.shared.downloadedModels
+        let (models, downloadedIds) = await MainActor.run {
+            (LocalModelManager.shared.allModels, LocalModelManager.shared.downloadedModels)
         }
 
-        return LocalModel.availableModels
+        return models
             .filter { downloadedIds.contains($0.id) }
             .map { model in
                 LLMModel(
@@ -76,7 +76,8 @@ public actor OnDeviceProvider: LLMProvider {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard let localModel = LocalModel.availableModels.first(where: { $0.id == request.model }) else {
+                    let found = await MainActor.run { LocalModelManager.shared.model(id: request.model) }
+                    guard let localModel = found else {
                         throw OnDeviceError.modelNotFound(request.model)
                     }
 
@@ -84,13 +85,12 @@ public actor OnDeviceProvider: LLMProvider {
                         throw OnDeviceError.formatNotSupported("Only MLX format is supported")
                     }
 
-                    guard let huggingFaceId = localModel.huggingFaceId else {
-                        throw OnDeviceError.modelNotFound("Missing HuggingFace ID for \(localModel.displayName)")
+                    guard localModel.huggingFaceId != nil || localModel.directBaseURL != nil else {
+                        throw OnDeviceError.modelNotFound("No download source for \(localModel.displayName)")
                     }
 
                     try await self.runMLXInference(
                         model: localModel,
-                        huggingFaceId: huggingFaceId,
                         request: request,
                         continuation: continuation
                     )
@@ -110,11 +110,10 @@ public actor OnDeviceProvider: LLMProvider {
 
     private func runMLXInference(
         model: LocalModel,
-        huggingFaceId: String,
         request: ChatRequest,
         continuation: AsyncThrowingStream<StreamChunk, Error>.Continuation
     ) async throws {
-        let modelContainer = try await container(for: model, huggingFaceId: huggingFaceId)
+        let modelContainer = try await container(for: model)
         let transcript = try Self.transcript(from: request.messages)
 
         let generateParams = GenerateParameters(
@@ -167,7 +166,7 @@ public actor OnDeviceProvider: LLMProvider {
     }
 
     /// Returns the loaded model, loading (and first unloading any other model) as needed.
-    private func container(for model: LocalModel, huggingFaceId: String) async throws -> ModelContainer {
+    private func container(for model: LocalModel) async throws -> ModelContainer {
         if loadedModelId == model.id, let loadedModelContainer {
             return loadedModelContainer
         }
@@ -180,10 +179,26 @@ public actor OnDeviceProvider: LLMProvider {
 
         try Self.checkMemory(for: model)
 
-        let container = try await MLXHub.loadContainer(huggingFaceId: huggingFaceId)
+        let container = try await Self.loadContainer(for: model)
         loadedModelContainer = container
         loadedModelId = model.id
         return container
+    }
+
+    /// Loads from the user model folder (direct links) or the Hub cache.
+    private static func loadContainer(for model: LocalModel) async throws -> ModelContainer {
+        if model.directBaseURL != nil {
+            return try await MLXHub.loadContainer(directory: UserModelStore.directory(forModelId: model.id))
+        }
+        guard let huggingFaceId = model.huggingFaceId else {
+            throw OnDeviceError.modelNotFound(model.displayName)
+        }
+        let token = model.isUserAdded ? await HuggingFaceToken.load() : nil
+        return try await MLXHub.loadContainer(
+            huggingFaceId: huggingFaceId,
+            revision: model.revision ?? "main",
+            token: token
+        )
     }
 
     /// Fails early, with a message the user can act on, when the model's weights

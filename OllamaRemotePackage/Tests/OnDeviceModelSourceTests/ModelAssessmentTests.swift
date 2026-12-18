@@ -15,6 +15,19 @@ struct RepositoryMetadataTests {
         #expect(info.files.first { $0.path == "model.safetensors" }?.size == 968_950_000)
     }
 
+    @Test("A chat template is found in the tokenizer config or as a file")
+    func chatTemplate() throws {
+        #expect(try Fixture.info(Fixture.qwenInfo).hasChatTemplate)
+        #expect(try !Fixture.info(Fixture.ggufInfo).hasChatTemplate)
+        let file = Data(#"{"id":"a/b","siblings":[{"rfilename":"chat_template.jinja","size":10}]}"#.utf8)
+        #expect(try Fixture.info(file).hasChatTemplate)
+
+        #expect(TokenizerConfigFacts.hasChatTemplate(Data(#"{"chat_template": "x"}"#.utf8)))
+        #expect(TokenizerConfigFacts.hasChatTemplate(Data(#"{"chat_template": [{"name": "default", "template": "x"}]}"#.utf8)))
+        #expect(!TokenizerConfigFacts.hasChatTemplate(Data(#"{"chat_template": null}"#.utf8)))
+        #expect(!TokenizerConfigFacts.hasChatTemplate(Data(#"{"eos_token": "x"}"#.utf8)))
+    }
+
     @Test("Gated values map to access kinds")
     func gated() throws {
         #expect(try Fixture.info(Fixture.gatedLlamaInfo).gated == .manual)

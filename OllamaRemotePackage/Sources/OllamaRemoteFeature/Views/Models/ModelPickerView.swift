@@ -131,7 +131,7 @@ public struct ModelPickerView: View {
 
     private var otherDownloadedModels: [LocalModel] {
         let recommendedId = ModelRecommendations.recommendedOnDeviceModel?.id
-        return LocalModel.availableModels.filter {
+        return modelManager.allModels.filter {
             $0.id != recommendedId && modelManager.isModelDownloaded($0)
         }
     }

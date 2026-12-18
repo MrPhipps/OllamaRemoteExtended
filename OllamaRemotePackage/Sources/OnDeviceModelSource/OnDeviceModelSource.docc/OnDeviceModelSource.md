@@ -44,6 +44,7 @@ The flow:
 - ``GatedAccess``
 - ``ModelConfigSummary``
 - ``DirectModelManifest``
+- ``TokenizerConfigFacts``
 - ``ModelMetadataError``
 - ``ArchitectureSupport``
 

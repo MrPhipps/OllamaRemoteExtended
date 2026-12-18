@@ -27,7 +27,8 @@ enum Fixture {
       "sha": "3b1b1768f8f8cf8351c712464f906e86c2b8269e",
       "gated": false,
       "disabled": false,
-      "config": {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "quantization_config": {"bits": 4}},
+      "config": {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "quantization_config": {"bits": 4},
+                 "tokenizer_config": {"eos_token": "<|im_end|>", "chat_template": "{%- for message in messages %}{%- endfor %}"}},
       "siblings": [
         {"rfilename": ".gitattributes", "size": 1570},
         {"rfilename": "README.md", "size": 873},
