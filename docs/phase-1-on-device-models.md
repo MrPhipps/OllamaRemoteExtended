@@ -71,6 +71,8 @@ The change is confined to `runMLXInference` and `foundationTranscript(history:sy
 
 ## Blockers and risks
 
+- **Warnings are errors everywhere now.** `Config/Shared.xcconfig` sets `SWIFT_TREAT_WARNINGS_AS_ERRORS` and `GCC_TREAT_WARNINGS_AS_ERRORS`, and every target in `Package.swift` uses `.treatAllWarnings(as: .error)`. Dependencies are not affected. The first Xcode 27 build may stop on warnings in code that predates this PR, such as iOS 27 SDK deprecations. Fix those, don't turn the setting off.
+
 - **Xcode 27 / iOS 27 SDK is required.** Foundation Models and MLXFoundationModels need it, and older devices lose the app.
 - **Only architectures in mlx-swift-lm's `LLMTypeRegistry` run.** Others show "unsupported architecture" before any download.
 - **Downloads run in the foreground.** No background `URLSession` in phase 1. Large models need the app open.

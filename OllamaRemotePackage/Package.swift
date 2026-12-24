@@ -3,6 +3,10 @@
 
 import PackageDescription
 
+// Warnings are errors in every target of this package (SE-0443). This covers
+// only our own code: dependencies' warnings stay warnings.
+let strictWarnings: [SwiftSetting] = [.treatAllWarnings(as: .error)]
+
 let package = Package(
     name: "OllamaRemoteFeature",
     // iOS 27: on-device chat uses Foundation Models' LanguageModelSession through
@@ -35,11 +39,13 @@ let package = Package(
         // repository metadata, deciding if a model fits. No SwiftUI or MLX, so it
         // builds, tests and generates DocC on Linux as well as on Apple platforms.
         .target(
-            name: "OnDeviceModelSource"
+            name: "OnDeviceModelSource",
+            swiftSettings: strictWarnings
         ),
         .testTarget(
             name: "OnDeviceModelSourceTests",
-            dependencies: ["OnDeviceModelSource"]
+            dependencies: ["OnDeviceModelSource"],
+            swiftSettings: strictWarnings
         ),
         .target(
             name: "OllamaRemoteFeature",
@@ -51,13 +57,15 @@ let package = Package(
                 .product(name: "MLXFoundationModels", package: "mlx-swift-lm"),
                 .product(name: "HuggingFace", package: "swift-huggingface"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
-            ]
+            ],
+            swiftSettings: strictWarnings
         ),
         .testTarget(
             name: "OllamaRemoteFeatureTests",
             dependencies: [
                 "OllamaRemoteFeature"
-            ]
+            ],
+            swiftSettings: strictWarnings
         ),
     ]
 )
