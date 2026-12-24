@@ -1,21 +1,28 @@
 import Foundation
+import FoundationModels
 import MLX
+import MLXFoundationModels
 import MLXLLM
 import MLXLMCommon
 
+/// Runs MLX models on device through Apple's Foundation Models session API
+/// (`LanguageModelSession`), using mlx-swift-lm's `MLXLanguageModel` bridge (iOS 27).
 public actor OnDeviceProvider: LLMProvider {
     public let configuration: AnyProviderConfiguration
 
-    private var loadedModelContainer: ModelContainer?
+    private var loadedLanguageModel: MLXLanguageModel?
     private var loadedModelId: String?
     private var currentTask: Task<Void, Never>?
 
     /// Reply length when the request does not set one. Large enough for a full
     /// answer; the user can always stop generation.
     static let defaultMaxTokens = 2048
-    /// Upper bound on the KV cache, in tokens. Beyond this the oldest context
-    /// rotates out instead of growing memory until iOS terminates the app.
+    /// Upper bound on the conversation sent to the model, in tokens. The Foundation
+    /// Models bridge has no rotating KV cache, so the oldest turns are dropped
+    /// instead, before memory grows until iOS terminates the app.
     static let maxKVTokens = 8192
+    /// Rough characters per token for English text, used to size the history.
+    static let charactersPerToken = 4
     /// Freed MLX buffers kept for reuse. Small, so memory goes back to iOS.
     static let bufferCacheLimitBytes = 64 * 1024 * 1024
 
@@ -37,11 +44,11 @@ public actor OnDeviceProvider: LLMProvider {
     }
 
     public func fetchModels() async throws -> [LLMModel] {
-        let downloadedIds = await MainActor.run {
-            LocalModelManager.shared.downloadedModels
+        let (models, downloadedIds) = await MainActor.run {
+            (LocalModelManager.shared.allModels, LocalModelManager.shared.downloadedModels)
         }
 
-        return LocalModel.availableModels
+        return models
             .filter { downloadedIds.contains($0.id) }
             .map { model in
                 LLMModel(
@@ -76,7 +83,8 @@ public actor OnDeviceProvider: LLMProvider {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard let localModel = LocalModel.availableModels.first(where: { $0.id == request.model }) else {
+                    let found = await MainActor.run { LocalModelManager.shared.model(id: request.model) }
+                    guard let localModel = found else {
                         throw OnDeviceError.modelNotFound(request.model)
                     }
 
@@ -84,13 +92,12 @@ public actor OnDeviceProvider: LLMProvider {
                         throw OnDeviceError.formatNotSupported("Only MLX format is supported")
                     }
 
-                    guard let huggingFaceId = localModel.huggingFaceId else {
-                        throw OnDeviceError.modelNotFound("Missing HuggingFace ID for \(localModel.displayName)")
+                    guard localModel.huggingFaceId != nil || localModel.directBaseURL != nil else {
+                        throw OnDeviceError.modelNotFound("No download source for \(localModel.displayName)")
                     }
 
                     try await self.runMLXInference(
                         model: localModel,
-                        huggingFaceId: huggingFaceId,
                         request: request,
                         continuation: continuation
                     )
@@ -110,39 +117,45 @@ public actor OnDeviceProvider: LLMProvider {
 
     private func runMLXInference(
         model: LocalModel,
-        huggingFaceId: String,
         request: ChatRequest,
         continuation: AsyncThrowingStream<StreamChunk, Error>.Continuation
     ) async throws {
-        let modelContainer = try await container(for: model, huggingFaceId: huggingFaceId)
+        let languageModel = try await languageModel(for: model)
         let transcript = try Self.transcript(from: request.messages)
-
-        let generateParams = GenerateParameters(
-            maxTokens: request.maxTokens ?? Self.defaultMaxTokens,
-            maxKVSize: Self.maxKVTokens,
-            temperature: Float(request.temperature ?? 0.7),
-            topP: 0.9
+        let maxTokens = request.maxTokens ?? Self.defaultMaxTokens
+        let history = Self.trimmedHistory(
+            transcript.history,
+            prompt: transcript.prompt,
+            systemPrompt: request.systemPrompt,
+            budgetTokens: Self.maxKVTokens - maxTokens
         )
 
-        let session = ChatSession(
-            modelContainer,
-            instructions: request.systemPrompt,
-            history: transcript.history.map(Self.chatMessage),
-            generateParameters: generateParams,
-            // Qwen 3 / 3.5 chat templates (and the Bonsai models built on them) think
-            // out loud by default. On a phone that spends most of the reply budget on
-            // hidden reasoning, so ask for a direct answer.
-            additionalContext: ["enable_thinking": false]
+        // No `.reasoning` capability is declared, so the bridge renders Qwen 3 /
+        // Bonsai templates with thinking off: a direct answer, not hidden reasoning.
+        let session = LanguageModelSession(
+            model: languageModel,
+            tools: [],
+            transcript: Self.foundationTranscript(history: history, systemPrompt: request.systemPrompt)
+        )
+        let options = GenerationOptions(
+            temperature: request.temperature ?? 0.7,
+            maximumResponseTokens: maxTokens
         )
 
-        var tokenCount = 0
+        var chunkCount = 0
+        var emitted = ""
         var thinkFilter = ThinkTagFilter()
 
-        for try await text in session.streamResponse(to: transcript.prompt) {
+        // Snapshots carry the whole reply so far; forward only the new suffix.
+        for try await snapshot in session.streamResponse(to: transcript.prompt, options: options) {
             try Task.checkCancellation()
 
-            tokenCount += 1
-            let visible = thinkFilter.consume(text)
+            let delta = AppleIntelligenceProvider.delta(from: emitted, to: snapshot.content)
+            emitted = snapshot.content
+            guard !delta.isEmpty else { continue }
+            chunkCount += 1
+            // Kept as a safety net for templates that still emit <think> blocks.
+            let visible = thinkFilter.consume(delta)
             guard !visible.isEmpty else { continue }
             continuation.yield(StreamChunk(delta: visible, isFinished: false, usage: nil))
         }
@@ -157,33 +170,76 @@ public actor OnDeviceProvider: LLMProvider {
             delta: "",
             isFinished: true,
             usage: StreamChunk.TokenUsage(
-                promptTokens: 0, // We don't track prompt tokens in this API
-                completionTokens: tokenCount,
-                totalTokens: tokenCount
+                promptTokens: 0, // Not reported through the session API
+                completionTokens: chunkCount, // Streamed updates, close to tokens
+                totalTokens: chunkCount
             )
         )
         continuation.yield(finalChunk)
         continuation.finish()
     }
 
-    /// Returns the loaded model, loading (and first unloading any other model) as needed.
-    private func container(for model: LocalModel, huggingFaceId: String) async throws -> ModelContainer {
-        if loadedModelId == model.id, let loadedModelContainer {
-            return loadedModelContainer
+    /// Returns the model, loading it (and first unloading any other) as needed.
+    private func languageModel(for model: LocalModel) async throws -> MLXLanguageModel {
+        if loadedModelId == model.id, let loadedLanguageModel {
+            return loadedLanguageModel
         }
 
         // Release the previous model before loading the next one; two models at once
         // is the most common way to run out of memory on a phone.
-        loadedModelContainer = nil
+        if let loadedLanguageModel {
+            await loadedLanguageModel.evict()
+        }
+        loadedLanguageModel = nil
         loadedModelId = nil
         Memory.clearCache()
 
         try Self.checkMemory(for: model)
 
-        let container = try await MLXHub.loadContainer(huggingFaceId: huggingFaceId)
-        loadedModelContainer = container
+        let token = model.isUserAdded ? await HuggingFaceToken.load() : nil
+        let weights = Self.weightsDirectory(for: model)
+        let languageModel = MLXLanguageModel(
+            configuration: try Self.modelConfiguration(for: model),
+            weightsLocation: { _ in weights },
+            load: { _, _ in try await Self.loadContainer(for: model, token: token) }
+        )
+        // Load now so a bad download or unsupported architecture fails here,
+        // with its own error, rather than mid-stream.
+        try await languageModel.preload()
+
+        loadedLanguageModel = languageModel
         loadedModelId = model.id
-        return container
+        return languageModel
+    }
+
+    private static func modelConfiguration(for model: LocalModel) throws -> ModelConfiguration {
+        if model.directBaseURL != nil {
+            return ModelConfiguration(directory: UserModelStore.directory(forModelId: model.id))
+        }
+        guard let huggingFaceId = model.huggingFaceId else {
+            throw OnDeviceError.modelNotFound(model.displayName)
+        }
+        return ModelConfiguration(id: huggingFaceId, revision: model.revision ?? "main")
+    }
+
+    /// Where the weights are on disk; the bridge uses it for availability and disk space.
+    private static func weightsDirectory(for model: LocalModel) -> URL {
+        LocalModelManager.filesDirectory(of: model) ?? UserModelStore.rootDirectory
+    }
+
+    /// Loads from the user model folder (direct links) or the Hub cache.
+    private static func loadContainer(for model: LocalModel, token: String?) async throws -> ModelContainer {
+        if model.directBaseURL != nil {
+            return try await MLXHub.loadContainer(directory: UserModelStore.directory(forModelId: model.id))
+        }
+        guard let huggingFaceId = model.huggingFaceId else {
+            throw OnDeviceError.modelNotFound(model.displayName)
+        }
+        return try await MLXHub.loadContainer(
+            huggingFaceId: huggingFaceId,
+            revision: model.revision ?? "main",
+            token: token
+        )
     }
 
     /// Fails early, with a message the user can act on, when the model's weights
@@ -227,8 +283,52 @@ public actor OnDeviceProvider: LLMProvider {
         return (turns, last.content)
     }
 
-    private static func chatMessage(_ message: ChatRequest.ChatMessage) -> Chat.Message {
-        message.role == "assistant" ? .assistant(message.content) : .user(message.content)
+    /// Keeps the newest turns that fit `budgetTokens` (estimated from character
+    /// counts), together with the prompt and system prompt. Drops whole turns,
+    /// oldest first, and never starts the history on an assistant turn.
+    static func trimmedHistory(
+        _ history: [ChatRequest.ChatMessage],
+        prompt: String,
+        systemPrompt: String?,
+        budgetTokens: Int
+    ) -> [ChatRequest.ChatMessage] {
+        let fixed = prompt.count + (systemPrompt?.count ?? 0)
+        var remaining = max(0, budgetTokens) * charactersPerToken - fixed
+        var kept: [ChatRequest.ChatMessage] = []
+        for message in history.reversed() {
+            remaining -= message.content.count
+            guard remaining >= 0 else { break }
+            kept.append(message)
+        }
+        kept.reverse()
+        while let first = kept.first, first.role == "assistant" {
+            kept.removeFirst()
+        }
+        return kept
+    }
+
+    /// The Foundation Models transcript for earlier turns: instructions, then
+    /// user prompts and model responses in order.
+    static func foundationTranscript(
+        history: [ChatRequest.ChatMessage],
+        systemPrompt: String?
+    ) -> Transcript {
+        var entries: [Transcript.Entry] = []
+        if let systemPrompt, !systemPrompt.isEmpty {
+            entries.append(.instructions(Transcript.Instructions(
+                segments: [.text(Transcript.TextSegment(content: systemPrompt))],
+                toolDefinitions: []
+            )))
+        }
+        for message in history {
+            let segments: [Transcript.Segment] = [.text(Transcript.TextSegment(content: message.content))]
+            if message.role == "assistant" {
+                entries.append(.response(Transcript.Response(assetIDs: [], segments: segments)))
+            } else {
+                entries.append(.prompt(Transcript.Prompt(segments: segments, responseFormat: nil)))
+            }
+        }
+        return Transcript(entries: entries)
     }
 }
 

@@ -454,7 +454,7 @@ public struct ProviderSettingsView: View {
         } header: {
             Text("Models")
         } footer: {
-            Text("Download models to run completely offline using MLX.")
+            Text("Download a model, or add your own from Hugging Face or an HTTPS link, to run completely offline using MLX.")
         }
 
         Section {

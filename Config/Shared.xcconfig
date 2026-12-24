@@ -15,10 +15,18 @@ CURRENT_PROJECT_VERSION = 6
 // ==========================================
 // Platform Configuration
 // ==========================================
-IPHONEOS_DEPLOYMENT_TARGET = 26.0
+IPHONEOS_DEPLOYMENT_TARGET = 27.0
 
 // (1 == iPhone, 2 == iPad)
 TARGETED_DEVICE_FAMILY = 1,2
+
+// ==========================================
+// Warnings
+// ==========================================
+// Warnings are errors in the app shell and its test targets.
+// The package's own targets set the same rule in Package.swift.
+SWIFT_TREAT_WARNINGS_AS_ERRORS = YES
+GCC_TREAT_WARNINGS_AS_ERRORS = YES
 
 // ==========================================
 // Info PLIST

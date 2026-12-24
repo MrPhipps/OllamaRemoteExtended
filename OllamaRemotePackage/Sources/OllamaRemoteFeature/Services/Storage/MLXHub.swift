@@ -17,15 +17,23 @@ enum MLXHub {
     static let downloader: any MLXLMCommon.Downloader = HubDownloader(client: HubClient())
     static let tokenizerLoader: any MLXLMCommon.TokenizerLoader = TransformersTokenizerLoader()
 
+    /// A downloader that sends the user's Hugging Face token, for gated repositories.
+    static func downloader(token: String?) -> any MLXLMCommon.Downloader {
+        guard let token, !token.isEmpty else { return downloader }
+        return HubDownloader(client: HubClient(host: HubClient.defaultHost, bearerToken: token))
+    }
+
     /// Downloads (or reuses from cache) every file the model needs, without loading
     /// it into memory.
     static func download(
         huggingFaceId: String,
+        revision: String = "main",
+        token: String? = nil,
         progress: @Sendable @escaping (Progress) -> Void
     ) async throws {
-        _ = try await downloader.download(
+        _ = try await downloader(token: token).download(
             id: huggingFaceId,
-            revision: "main",
+            revision: revision,
             matching: modelFilePatterns,
             useLatest: false,
             progressHandler: progress
@@ -33,12 +41,23 @@ enum MLXHub {
     }
 
     /// Loads a model for inference, downloading anything that is missing.
-    static func loadContainer(huggingFaceId: String) async throws -> ModelContainer {
+    static func loadContainer(
+        huggingFaceId: String,
+        revision: String = "main",
+        token: String? = nil
+    ) async throws -> ModelContainer {
         try await loadModelContainer(
-            from: downloader,
+            from: downloader(token: token),
             using: tokenizerLoader,
-            id: huggingFaceId
+            id: huggingFaceId,
+            revision: revision
         )
+    }
+
+    /// Loads a model whose files are already in `directory` (models added from a
+    /// plain HTTPS folder).
+    static func loadContainer(directory: URL) async throws -> ModelContainer {
+        try await loadModelContainer(from: directory, using: tokenizerLoader)
     }
 
     /// `Library/Caches/huggingface/hub/models--<org>--<name>` for a repository.
