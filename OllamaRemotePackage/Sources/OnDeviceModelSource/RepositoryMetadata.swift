@@ -118,16 +118,21 @@ public struct HuggingFaceModelInfo: Decodable, Sendable, Equatable {
 public struct ModelConfigSummary: Sendable, Equatable {
     /// The architecture key MLX uses to pick an implementation, e.g. `qwen3`.
     public let modelType: String?
-    /// Weight bits when the checkpoint is quantized (MLX `quantization` or
-    /// Hugging Face `quantization_config`).
-    public let quantizationBits: Int?
+    /// How the weights are stored, read from the `quantization` and `quantization_config` blocks.
+    public let weightFormat: WeightFormat
     /// Longest context the model was trained for, in tokens.
     public let contextLength: Int?
 
-    public init(modelType: String?, quantizationBits: Int?, contextLength: Int?) {
+    public init(modelType: String?, weightFormat: WeightFormat, contextLength: Int?) {
         self.modelType = modelType
-        self.quantizationBits = quantizationBits
+        self.weightFormat = weightFormat
         self.contextLength = contextLength
+    }
+
+    /// Default weight bits of an MLX-quantized checkpoint; `nil` otherwise.
+    public var quantizationBits: Int? {
+        guard case .mlx(let quantization) = weightFormat else { return nil }
+        return quantization.scheme.bits
     }
 
     /// Reads a `config.json`. Unknown keys are ignored; a missing key is `nil`.
@@ -140,13 +145,157 @@ public struct ModelConfigSummary: Sendable, Equatable {
         let text = root["text_config"] as? [String: Any] ?? [:]
 
         modelType = root["model_type"] as? String
-        quantizationBits = Self.bits(in: root["quantization"]) ?? Self.bits(in: root["quantization_config"])
+        weightFormat = WeightFormat(quantization: root["quantization"], quantizationConfig: root["quantization_config"])
         let contextKeys = ["max_position_embeddings", "max_sequence_length", "seq_length", "n_positions", "n_ctx"]
         contextLength = contextKeys.lazy.compactMap { (root[$0] ?? text[$0]) as? Int }.first
     }
+}
 
-    private static func bits(in value: Any?) -> Int? {
-        (value as? [String: Any])?["bits"] as? Int
+/// How a checkpoint's weights are stored, as far as MLX is concerned.
+///
+/// mlx-swift-lm reads only the MLX `quantization` block of `config.json`. A Hugging Face
+/// `quantization_config` on its own (GPTQ, AWQ, FP8, bitsandbytes) is ignored by MLX,
+/// so those weights cannot load.
+public enum WeightFormat: Hashable, Sendable {
+    /// No quantization block: 16- or 32-bit floating-point weights.
+    case unquantized
+    /// MLX quantization, with optional per-layer overrides.
+    case mlx(MLXQuantization)
+    /// Quantized for another runtime; `method` is the `quant_method`, e.g. `gptq`.
+    case otherRuntime(method: String)
+    /// A `quantization` block MLX cannot decode; the text says what is wrong.
+    case unreadable(String)
+
+    init(quantization: Any?, quantizationConfig: Any?) {
+        if let block = quantization {
+            guard let dictionary = block as? [String: Any] else {
+                self = .unreadable("the quantization block is not an object")
+                return
+            }
+            self = MLXQuantization.parse(dictionary).map(WeightFormat.mlx) ?? .unreadable(
+                MLXQuantization.parseProblem(dictionary) ?? "the quantization block could not be read"
+            )
+            return
+        }
+        if let config = quantizationConfig as? [String: Any] {
+            let method = config["quant_method"] as? String ?? "unknown"
+            self = .otherRuntime(method: method)
+            return
+        }
+        self = .unquantized
+    }
+}
+
+/// MLX's quantization modes (`QuantizationMode` in mlx-swift).
+public enum MLXQuantizationMode: String, Hashable, Sendable, CaseIterable {
+    case affine, mxfp4, mxfp8, nvfp4
+}
+
+/// One quantization setting: mode, bits per weight and elements per group.
+public struct QuantizationScheme: Hashable, Sendable {
+    public let mode: MLXQuantizationMode
+    public let bits: Int
+    public let groupSize: Int
+
+    public init(mode: MLXQuantizationMode, bits: Int, groupSize: Int) {
+        self.mode = mode
+        self.bits = bits
+        self.groupSize = groupSize
+    }
+
+    /// Why MLX cannot run this setting, or `nil` when it can.
+    ///
+    /// The limits match `quantize` in mlx 0.33 (`mlx/ops.cpp`).
+    public var unsupportedReason: String? {
+        switch mode {
+        case .affine:
+            if ![1, 2, 3, 4, 5, 6, 8].contains(bits) {
+                return "\(bits)-bit affine weights (MLX supports 1, 2, 3, 4, 5, 6 and 8 bits)"
+            }
+            if ![32, 64, 128].contains(groupSize) {
+                return "a group size of \(groupSize) (MLX supports 32, 64 and 128)"
+            }
+            return nil
+        case .mxfp4, .mxfp8, .nvfp4:
+            let expectedBits = mode == .mxfp8 ? 8 : 4
+            let expectedGroup = mode == .nvfp4 ? 16 : 32
+            if bits != expectedBits || groupSize != expectedGroup {
+                return "\(mode.rawValue) with \(bits) bits and groups of \(groupSize) "
+                    + "(MLX needs \(expectedBits) bits and groups of \(expectedGroup))"
+            }
+            return nil
+        }
+    }
+
+    /// Short label, e.g. `4-bit` or `4-bit MXFP4`.
+    public var label: String {
+        switch mode {
+        case .affine: return "\(bits)-bit"
+        case .mxfp4, .mxfp8, .nvfp4: return "\(bits)-bit \(mode.rawValue.uppercased())"
+        }
+    }
+}
+
+/// An MLX `quantization` block: the default setting and any per-layer settings.
+public struct MLXQuantization: Hashable, Sendable {
+    public let scheme: QuantizationScheme
+    /// Layers quantized differently from the default (layers left unquantized are not listed).
+    public let layerSchemes: [String: QuantizationScheme]
+
+    public init(scheme: QuantizationScheme, layerSchemes: [String: QuantizationScheme] = [:]) {
+        self.scheme = scheme
+        self.layerSchemes = layerSchemes
+    }
+
+    /// The first setting MLX cannot run, or `nil` when every layer is supported.
+    public var unsupportedReason: String? {
+        if let reason = scheme.unsupportedReason { return reason }
+        return layerSchemes.keys.sorted().lazy.compactMap { layerSchemes[$0]?.unsupportedReason }.first
+    }
+
+    /// Keys mlx-swift-lm skips when it reads per-layer settings.
+    static let ignoredKeys: Set<String> = ["group_size", "bits", "mode", "quant_method", "linear_class", "quantization_mode"]
+
+    static func parse(_ block: [String: Any]) -> MLXQuantization? {
+        guard parseProblem(block) == nil, let scheme = scheme(in: block) else { return nil }
+        var layers: [String: QuantizationScheme] = [:]
+        for (key, value) in block where !ignoredKeys.contains(key) {
+            if let layer = value as? [String: Any], let layerScheme = Self.scheme(in: layer) {
+                layers[key] = layerScheme
+            }
+        }
+        return MLXQuantization(scheme: scheme, layerSchemes: layers)
+    }
+
+    /// What mlx-swift-lm would fail to decode, or `nil` when the block reads.
+    static func parseProblem(_ block: [String: Any]) -> String? {
+        if let problem = schemeProblem(in: block) { return problem }
+        for key in block.keys.sorted() where !ignoredKeys.contains(key) {
+            guard let value = block[key] else { continue }
+            if let layer = value as? [String: Any] {
+                if let problem = schemeProblem(in: layer) { return "layer \(key): \(problem)" }
+            } else if !(value is Bool) {
+                return "layer \(key) has a setting MLX cannot read"
+            }
+        }
+        return nil
+    }
+
+    private static func schemeProblem(in block: [String: Any]) -> String? {
+        guard block["bits"] as? Int != nil else { return "no bits value" }
+        guard block["group_size"] as? Int != nil else { return "no group_size value" }
+        if let mode = block["mode"] {
+            guard let name = mode as? String, MLXQuantizationMode(rawValue: name) != nil else {
+                return "an unknown quantization mode (\(mode))"
+            }
+        }
+        return nil
+    }
+
+    private static func scheme(in block: [String: Any]) -> QuantizationScheme? {
+        guard let bits = block["bits"] as? Int, let groupSize = block["group_size"] as? Int else { return nil }
+        let mode = (block["mode"] as? String).flatMap(MLXQuantizationMode.init(rawValue:)) ?? .affine
+        return QuantizationScheme(mode: mode, bits: bits, groupSize: groupSize)
     }
 }
 

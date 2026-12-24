@@ -91,6 +91,18 @@ enum Fixture {
     {"architectures": ["LlamaForCausalLM"], "model_type": "llama", "max_position_embeddings": 131072, "torch_dtype": "bfloat16"}
     """)
 
+    /// A GPTQ checkpoint: Hugging Face `quantization_config` only, no MLX `quantization`.
+    static let gptqConfig = data("""
+    {"model_type": "qwen3", "max_position_embeddings": 40960,
+     "quantization_config": {"quant_method": "gptq", "bits": 4, "group_size": 128, "desc_act": false}}
+    """)
+
+    /// MLX mixed precision: 8-bit head, unquantized norm, 4-bit everywhere else.
+    static let mixedPrecisionConfig = data("""
+    {"model_type": "qwen3", "quantization": {"group_size": 64, "bits": 4, "mode": "affine",
+     "lm_head": {"group_size": 64, "bits": 8}, "model.layers.0.self_attn.q_norm": false}}
+    """)
+
     static let gemmaVisionConfig = data("""
     {"model_type": "gemma3", "text_config": {"model_type": "gemma3_text", "max_position_embeddings": 131072},
      "quantization": {"bits": 4, "group_size": 64}}

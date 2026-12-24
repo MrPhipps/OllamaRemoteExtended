@@ -42,8 +42,25 @@ Shard names are read from a remote file, so any name that is not a bare file nam
 - GGUF-only, or no `.safetensors` weights at the repository root
 - missing `config.json` or `tokenizer.json`, or no `model_type`
 - `model_type` not implemented by the installed mlx-swift-lm (checked by the app against `LLMTypeRegistry`)
+- weights quantized for another runtime, or with settings MLX cannot run (see below)
 - gated repository and no Hugging Face token saved
 - the estimated working set does not fit this device (``MemoryEstimate``)
+
+### Weight formats
+
+mlx-swift-lm reads only the MLX `quantization` block of `config.json` (``WeightFormat``). Each setting
+in it, the default and every per-layer one, must be one MLX 0.33 can run (``QuantizationScheme``):
+
+| Mode | Bits | Group size |
+|---|---|---|
+| `affine` (the default) | 1, 2, 3, 4, 5, 6 or 8 | 32, 64 or 128 |
+| `mxfp4` | 4 | 32 |
+| `mxfp8` | 8 | 32 |
+| `nvfp4` | 4 | 16 |
+
+A repository with only a Hugging Face `quantization_config` (GPTQ, AWQ, FP8, bitsandbytes) is refused:
+MLX ignores that block, so its packed weights cannot load. With no quantization block the weights are
+16- or 32-bit floats. They load, but they are large, so the check adds a note.
 
 ### Memory estimate
 

@@ -21,6 +21,10 @@ public enum ModelIssue: Hashable, Sendable {
     case missingTokenizer
     case missingModelType
     case unsupportedArchitecture(String)
+    /// Quantized for another runtime (GPTQ, AWQ, FP8, bitsandbytes); MLX ignores that format.
+    case otherRuntimeQuantization(method: String)
+    /// MLX quantization with settings MLX cannot run, or a block it cannot read.
+    case unsupportedQuantization(String)
     /// The repository needs accepted terms and no Hugging Face token is saved.
     case gatedNeedsToken
     case disabled
@@ -41,6 +45,11 @@ public enum ModelIssue: Hashable, Sendable {
             return "config.json does not say which model architecture this is (model_type)."
         case .unsupportedArchitecture(let type):
             return "The \(type) architecture is not supported by this app's MLX version."
+        case .otherRuntimeQuantization(let method):
+            return "These weights are quantized with \(method.uppercased()) for other runtimes, which MLX cannot load. "
+                + "Look for an MLX version (for example on mlx-community), or use the unquantized model."
+        case .unsupportedQuantization(let detail):
+            return "MLX cannot run this quantization: \(detail)."
         case .gatedNeedsToken:
             return "This model asks you to accept its terms on huggingface.co. "
                 + "Accept them there, then add a Hugging Face access token in Settings."
@@ -90,6 +99,8 @@ public struct ModelAssessment: Hashable, Sendable {
     public let parameterLabel: String?
     public let modelType: String?
     public let quantizationBits: Int?
+    /// How the weights are stored; decides the precision label.
+    public let weightFormat: WeightFormat
     public let contextLength: Int?
     /// Bytes of the files that will be downloaded (weights, configs, tokenizer).
     public let downloadBytes: Int64
@@ -102,7 +113,12 @@ public struct ModelAssessment: Hashable, Sendable {
 
     /// Human label for the weight precision, e.g. `4-bit` or `Full precision`.
     public var quantizationLabel: String {
-        quantizationBits.map { "\($0)-bit" } ?? "Full precision"
+        switch weightFormat {
+        case .unquantized: return "Full precision"
+        case .mlx(let quantization): return quantization.scheme.label
+        case .otherRuntime(let method): return method.uppercased()
+        case .unreadable: return "Unknown"
+        }
     }
 }
 
@@ -199,7 +215,17 @@ public enum ModelAssessor {
             ))
         }
 
-        if input.config?.quantizationBits == nil, hasSafetensors { notes.append(.notQuantized) }
+        let weightFormat = input.config?.weightFormat ?? .unquantized
+        switch weightFormat {
+        case .unquantized:
+            if hasSafetensors { notes.append(.notQuantized) }
+        case .mlx(let quantization):
+            if let reason = quantization.unsupportedReason { issues.append(.unsupportedQuantization(reason)) }
+        case .otherRuntime(let method):
+            issues.append(.otherRuntimeQuantization(method: method))
+        case .unreadable(let reason):
+            issues.append(.unsupportedQuantization(reason))
+        }
         if !input.hasChatTemplate { notes.append(.noChatTemplate) }
         if input.tags.contains(where: { ["image-text-to-text", "vision"].contains($0) }) {
             notes.append(.visionModel)
@@ -212,6 +238,7 @@ public enum ModelAssessor {
             parameterLabel: parameterLabel(in: name),
             modelType: input.config?.modelType,
             quantizationBits: input.config?.quantizationBits,
+            weightFormat: weightFormat,
             contextLength: input.config?.contextLength,
             downloadBytes: downloadBytes,
             minimumDeviceMemoryGB: memory.minimumDeviceMemoryGB,

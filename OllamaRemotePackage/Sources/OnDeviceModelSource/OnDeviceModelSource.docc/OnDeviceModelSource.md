@@ -43,6 +43,10 @@ The flow:
 - ``RepositoryFile``
 - ``GatedAccess``
 - ``ModelConfigSummary``
+- ``WeightFormat``
+- ``MLXQuantization``
+- ``QuantizationScheme``
+- ``MLXQuantizationMode``
 - ``DirectModelManifest``
 - ``TokenizerConfigFacts``
 - ``ModelMetadataError``

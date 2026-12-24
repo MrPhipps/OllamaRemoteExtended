@@ -63,11 +63,12 @@ The change is confined to `runMLXInference` and `foundationTranscript(history:sy
 4. Add a gated repo (for example `meta-llama/Llama-3.2-1B-Instruct`):
    - with no token: expect a token problem;
    - after saving a token in the section below: expect Ready to Add.
-5. Add a repo larger than the device's memory. Expect "Cannot Add" with the RAM it needs.
-6. Paste `https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/main/` as a direct folder. Expect it to inspect and download through the direct path.
-7. Quit and relaunch. The user models and their downloaded state should persist.
-8. Delete a user model. Its storage should be freed and it should leave the model picker.
-9. Paste an `ollama.com/library/...` link. Expect the "use the MLX version" message.
+5. Add a GPTQ repo (for example `Qwen/Qwen3-1.7B-GPTQ-Int8`, or any repo whose `config.json` has only `quantization_config`). Expect "quantized with GPTQ for other runtimes". An MXFP4 repo from mlx-community should show "4-bit MXFP4" and be addable.
+6. Add a repo larger than the device's memory. Expect "Cannot Add" with the RAM it needs.
+7. Paste `https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/main/` as a direct folder. Expect it to inspect and download through the direct path.
+8. Quit and relaunch. The user models and their downloaded state should persist.
+9. Delete a user model. Its storage should be freed and it should leave the model picker.
+10. Paste an `ollama.com/library/...` link. Expect the "use the MLX version" message.
 
 ## Blockers and risks
 

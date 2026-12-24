@@ -40,7 +40,11 @@ struct RepositoryMetadataTests {
     @Test("Reads model type, bits and context from config.json")
     func config() throws {
         let qwen = try ModelConfigSummary(configJSON: Fixture.qwenConfig)
-        #expect(qwen == ModelConfigSummary(modelType: "qwen3", quantizationBits: 4, contextLength: 40_960))
+        let fourBit = QuantizationScheme(mode: .affine, bits: 4, groupSize: 64)
+        #expect(qwen == ModelConfigSummary(
+            modelType: "qwen3", weightFormat: .mlx(MLXQuantization(scheme: fourBit)), contextLength: 40_960
+        ))
+        #expect(qwen.quantizationBits == 4)
 
         let llama = try ModelConfigSummary(configJSON: Fixture.llamaConfig)
         #expect(llama.quantizationBits == nil)
@@ -48,6 +52,63 @@ struct RepositoryMetadataTests {
         let gemma = try ModelConfigSummary(configJSON: Fixture.gemmaVisionConfig)
         #expect(gemma.modelType == "gemma3")
         #expect(gemma.contextLength == 131_072)
+    }
+
+    @Test("A GPTQ checkpoint is quantized for another runtime, not MLX")
+    func gptqConfig() throws {
+        let gptq = try ModelConfigSummary(configJSON: Fixture.gptqConfig)
+        #expect(gptq.weightFormat == .otherRuntime(method: "gptq"))
+        #expect(gptq.quantizationBits == nil)
+    }
+
+    @Test("Per-layer MLX settings are read; layers set to false are skipped")
+    func perLayerConfig() throws {
+        let config = try ModelConfigSummary(configJSON: Fixture.mixedPrecisionConfig)
+        let expected = MLXQuantization(
+            scheme: QuantizationScheme(mode: .affine, bits: 4, groupSize: 64),
+            layerSchemes: ["lm_head": QuantizationScheme(mode: .affine, bits: 8, groupSize: 64)]
+        )
+        #expect(config.weightFormat == .mlx(expected))
+        #expect(expected.unsupportedReason == nil)
+    }
+
+    @Test(
+        "MLX quantization limits match mlx 0.33",
+        arguments: [
+            (QuantizationScheme(mode: .affine, bits: 1, groupSize: 128), true),
+            (QuantizationScheme(mode: .affine, bits: 3, groupSize: 32), true),
+            (QuantizationScheme(mode: .affine, bits: 8, groupSize: 64), true),
+            (QuantizationScheme(mode: .affine, bits: 7, groupSize: 64), false),
+            (QuantizationScheme(mode: .affine, bits: 16, groupSize: 64), false),
+            (QuantizationScheme(mode: .affine, bits: 4, groupSize: 256), false),
+            (QuantizationScheme(mode: .mxfp4, bits: 4, groupSize: 32), true),
+            (QuantizationScheme(mode: .mxfp4, bits: 4, groupSize: 64), false),
+            (QuantizationScheme(mode: .mxfp8, bits: 8, groupSize: 32), true),
+            (QuantizationScheme(mode: .mxfp8, bits: 4, groupSize: 32), false),
+            (QuantizationScheme(mode: .nvfp4, bits: 4, groupSize: 16), true),
+            (QuantizationScheme(mode: .nvfp4, bits: 4, groupSize: 32), false),
+        ]
+    )
+    func quantizationLimits(scheme: QuantizationScheme, supported: Bool) {
+        #expect((scheme.unsupportedReason == nil) == supported)
+    }
+
+    @Test(
+        "A quantization block MLX cannot decode is unreadable",
+        arguments: [
+            #"{"quantization": {"bits": 4}}"#,
+            #"{"quantization": {"group_size": 64}}"#,
+            #"{"quantization": {"bits": 4, "group_size": 64, "mode": "int4"}}"#,
+            #"{"quantization": {"bits": 4, "group_size": 64, "lm_head": {"bits": 8}}}"#,
+            #"{"quantization": "4bit"}"#,
+        ]
+    )
+    func unreadableQuantization(json: String) throws {
+        let config = try ModelConfigSummary(configJSON: Data(json.utf8))
+        guard case .unreadable = config.weightFormat else {
+            Issue.record("expected unreadable, got \(config.weightFormat)")
+            return
+        }
     }
 
     @Test("A config that is not a JSON object is rejected")
@@ -120,6 +181,31 @@ struct ModelAssessmentTests {
         #expect(assessment.minimumDeviceMemoryGB == 4)
         // Every top-level .safetensors and .json file (vocab.json too); not README or merges.txt.
         #expect(assessment.downloadBytes == 968_950_000 + 707 + 937 + 49_112 + 613 + 11_422_654 + 9_732 + 2_776_833)
+    }
+
+    @Test("GPTQ weights are refused before download")
+    func gptqRefused() throws {
+        let assessment = ModelAssessor.assess(try input(Fixture.qwenInfo, config: Fixture.gptqConfig))
+        #expect(!assessment.isRunnable)
+        #expect(assessment.issues == [.otherRuntimeQuantization(method: "gptq")])
+        #expect(assessment.quantizationLabel == "GPTQ")
+        #expect(!assessment.notes.contains(.notQuantized))
+    }
+
+    @Test("7-bit MLX weights are refused; MXFP4 weights are labelled")
+    func quantizationModes() throws {
+        let sevenBit = Data(#"{"model_type": "qwen3", "quantization": {"bits": 7, "group_size": 64}}"#.utf8)
+        let refused = ModelAssessor.assess(try input(Fixture.qwenInfo, config: sevenBit))
+        #expect(!refused.isRunnable)
+        guard case .unsupportedQuantization = refused.issues.first else {
+            Issue.record("expected unsupportedQuantization, got \(refused.issues)")
+            return
+        }
+
+        let mxfp4 = Data(#"{"model_type": "qwen3", "quantization": {"bits": 4, "group_size": 32, "mode": "mxfp4"}}"#.utf8)
+        let runnable = ModelAssessor.assess(try input(Fixture.qwenInfo, config: mxfp4))
+        #expect(runnable.isRunnable)
+        #expect(runnable.quantizationLabel == "4-bit MXFP4")
     }
 
     @Test("A GGUF-only repository is refused with the Ollama-format reason")
